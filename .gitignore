@@ -14,3 +14,4 @@ venv/
 .venv/
 data/processed/
 data/cache/
+.claude/

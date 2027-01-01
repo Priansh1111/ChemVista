@@ -121,14 +121,46 @@ calibrated from the training set's own nearest-neighbour distribution rather tha
 picked by hand — a query is out of domain when it sits further from the training
 data than 99% of training molecules sit from each other. See [`domain.py`](src/chemvista/domain.py).
 
+## The visual interface
+
+```powershell
+.venv\Scripts\streamlit run src\chemvista\app.py
+```
+
+Three panels:
+
+**Single molecule.** The structure drawn, the three predictions as stat tiles, and
+each one's applicability-domain verdict. Below that, **which fragments drove the
+prediction** — atoms shaded red where they raise it and blue where they lower it,
+scored by switching off each atom's fingerprint bits and re-predicting. On aspirin
+under the solubility model, the aromatic carbons come out blue and the carboxyl
+oxygens red, which is the chemistry you would expect. Then a **chemical-space map**:
+the training set projected with UMAP, your molecule placed among its nearest
+neighbours, and a table of what those neighbours actually measured in a lab. That
+table is often more convincing than the prediction.
+
+**Batch screening.** Upload a CSV with a `smiles` column or paste a list, rank by
+any endpoint in either direction, and download the ranked result. Molecules
+outside the model's domain are counted in a warning above the table rather than
+quietly scored.
+
+**Model report.** The scaffold-vs-random comparison and the screening metrics,
+read from `reports/metrics.json`.
+
+Attribution is a local sensitivity measure, not an exact decomposition: Morgan
+bits are shared between atoms, so the per-atom scores do not sum to the
+prediction. Read it as a pointer for a chemist's eye.
+
 ## Install
 
 Requires Python ≥ 3.10.
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\pip install -e ".[dev]"
+.venv\Scripts\pip install -e ".[dev,viz]"
 ```
+
+Omit `viz` for the library and CLI alone, without the Streamlit interface.
 
 ## Use
 
@@ -158,6 +190,16 @@ Predict:
 Each row returns the three predictions, a domain flag per endpoint, the
 rule-based baselines, and Lipinski/QED drug-likeness.
 
+Build the chemical-space maps the app uses (once, after training):
+
+```powershell
+.venv\Scripts\python -m chemvista.embedding
+```
+
+Pass `--pca` to skip UMAP, or `--max-points 3000` for a faster build. Maps are
+subsampled by default: 41k points render as an undifferentiated blob and the
+structure is already visible at a few thousand.
+
 ## Tests
 
 ```powershell
@@ -184,6 +226,10 @@ src/chemvista/
   train.py      Orchestration; writes reports/metrics.json
   predict.py    Batch prediction API
   report.py     Human-readable rendering of metrics.json
+  attribution.py  Per-atom contribution by fingerprint-bit ablation
+  rendering.py    Molecule SVGs, plain and attribution-shaded
+  embedding.py    UMAP chemical-space maps + neighbour lookup
+  app.py          Streamlit interface
   cli.py        chemvista-train / chemvista-predict / chemvista-report
 ```
 
@@ -205,8 +251,11 @@ open rather than assuming the answer.
 - **Fingerprints only.** No graph neural network or ChemBERTa comparison yet.
 - **HIV activity is a proxy.** It stands in for "bioactivity" generally, which it
   is not. Treat the endpoint name as shorthand.
-- **No visualization.** The "Vista" half of the name is not built yet: molecule
-  rendering, fragment-level attribution, and a chemical-space map are planned.
+- **Attribution is approximate.** Shared fingerprint bits mean per-atom scores do
+  not sum to the prediction. Exact credit assignment would need Shapley values.
+- **The map cannot show novelty by position.** A query is placed among its nearest
+  neighbours, so it never lands outside the cloud however strange it is. The
+  neighbour similarities carry that information instead.
 
 ## Licence and data
 

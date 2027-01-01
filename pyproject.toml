@@ -19,11 +19,13 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7.4"]
+viz = ["streamlit>=1.30", "altair>=5.0", "umap-learn>=0.5", "matplotlib>=3.7"]
 
 [project.scripts]
 chemvista-train = "chemvista.cli:train_main"
 chemvista-predict = "chemvista.cli:predict_main"
 chemvista-report = "chemvista.report:report_main"
+chemvista-embed = "chemvista.embedding:embed_main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -31,3 +33,4 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
