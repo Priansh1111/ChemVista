@@ -66,6 +66,27 @@ def enrichment_factor(
     return float(np.mean(top) / base_rate)
 
 
+
+def enrichment_ceiling(n: int, n_positives: int, fraction: float = 0.01) -> float:
+    """The largest enrichment factor this dataset's prevalence allows.
+
+    Enrichment is not comparable across endpoints of different prevalence, and
+    the Tox21 panel makes that impossible to ignore: its assays run from 2.9% to
+    16.2% active. A top slice cannot hold more hits than it holds molecules, so
+    at a 16.2% hit rate the best conceivable model scores 6.2x while at 3.5% it
+    scores 28.6x. Reading the raw numbers side by side would rank the assays by
+    their prevalence and call it model quality.
+
+    Divide the observed enrichment by this to get the share of what was
+    achievable -- which is the comparable quantity.
+    """
+    base_rate = n_positives / n if n else 0.0
+    if base_rate <= 0.0:
+        return float("nan")
+    k = max(1, int(round(n * fraction)))
+    return float(min(k, n_positives) / k / base_rate)
+
+
 def precision_at_k(y_true: np.ndarray, y_score: np.ndarray, k: int) -> float:
     """Share of real hits among the k highest-ranked molecules."""
     if len(y_true) == 0 or k <= 0:

@@ -71,3 +71,60 @@ def load_hiv(data_dir: Path, max_rows: int | None = None) -> pd.DataFrame:
     if max_rows is not None and len(df) > max_rows:
         df = df.sample(n=max_rows, random_state=42)
     return df[["smiles", "y"]].reset_index(drop=True)
+
+
+# The twelve Tox21 assays, in the dataset's own column order. Seven
+# nuclear-receptor (NR-) assays measure whether a compound binds or modulates a
+# hormone receptor; five stress-response (SR-) assays measure whether it trips a
+# cellular damage pathway.
+TOX21_ASSAYS = (
+    "NR-AR",
+    "NR-AR-LBD",
+    "NR-AhR",
+    "NR-Aromatase",
+    "NR-ER",
+    "NR-ER-LBD",
+    "NR-PPAR-gamma",
+    "SR-ARE",
+    "SR-ATAD5",
+    "SR-HSE",
+    "SR-MMP",
+    "SR-p53",
+)
+
+
+def load_tox21_panel(data_dir: Path) -> pd.DataFrame:
+    """All twelve Tox21 assays as one wide frame, with gaps left as NaN.
+
+    This is the load that `load_tox21_task` has been throwing away. Of the 93,972
+    molecule-by-assay cells, 77,946 carry a label and 16,026 are blank -- and a
+    blank means "this compound was never run in this assay", not "it came back
+    clean". Only 3,079 of the 7,831 molecules were run in all twelve.
+
+    So the NaNs are kept rather than filled. Filling them with 0 would fabricate
+    16,026 negative labels and bias every model toward inactive; dropping rows to
+    get a complete matrix would discard 61% of the molecules. Each assay is
+    instead trained on its own labeled subset (see `chemvista.panel`), which is
+    what lets all 77,946 real labels be used.
+    """
+    gz = data_dir / "tox21.csv.gz"
+    ensure_file(URLS["tox21"], gz)
+    with gzip.open(gz, "rt", encoding="utf-8") as fh:
+        df = pd.read_csv(fh)
+
+    missing = [a for a in TOX21_ASSAYS if a not in df.columns]
+    if missing:
+        raise ValueError(f"Tox21 file is missing expected assay columns: {missing}")
+
+    df = df.dropna(subset=["smiles"])
+    return df[["smiles", *TOX21_ASSAYS]].reset_index(drop=True)
+
+
+def tox21_assay_labels(panel: pd.DataFrame, assay: str) -> tuple[list[str], "np.ndarray"]:
+    """The molecules actually measured in one assay, and their 0/1 labels."""
+    import numpy as np
+
+    if assay not in panel.columns:
+        raise ValueError(f"Unknown Tox21 assay {assay!r}. Known: {list(TOX21_ASSAYS)}")
+    sub = panel[["smiles", assay]].dropna()
+    return sub["smiles"].tolist(), sub[assay].to_numpy(dtype=np.int64)

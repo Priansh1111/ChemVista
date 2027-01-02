@@ -22,6 +22,7 @@ from chemvista.attribution import attribute, fragment_summary
 from chemvista.baselines import drug_likeness_score
 from chemvista.embedding import ChemicalSpace
 from chemvista.models import PropertyModel
+from chemvista.panel import AssayPanel, assay_label
 from chemvista.rendering import attribution_svg, molecule_svg
 
 # --- Palette (validated reference instance; see the dataviz skill) -------------
@@ -36,6 +37,11 @@ SERIES_2 = "#f47230"  # orange -- active / high
 # against white entirely.
 SEQUENTIAL_BLUE = ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#0f4a96", "#0e3d7e"]
 GRID = "#e8e8e8"
+
+# The same ramp for heatmap cells, this time including the lightest steps. The
+# scatter-dot problem is the reverse here: a cell is a large filled area against
+# the surface, so the pale end recedes the way it is meant to.
+SEQUENTIAL_CELLS = ["#eaf2fe", "#cce3fd", "#a6cdf8", "#519ced", "#257de0", "#1b64be", "#0f4a96"]
 
 # The saved spaces carry long descriptive labels; a legend needs a short one or
 # Vega truncates it with an ellipsis.
@@ -104,6 +110,14 @@ def load_spaces() -> dict[str, ChemicalSpace]:
         if path.exists():
             spaces[name] = ChemicalSpace.load(path)
     return spaces
+
+
+@st.cache_resource(show_spinner=False)
+def load_panel() -> AssayPanel | None:
+    try:
+        return AssayPanel.load(ARTIFACT_DIR / "tox21_panel")
+    except FileNotFoundError:
+        return None
 
 
 @st.cache_data(show_spinner=False)
@@ -511,8 +525,414 @@ def report_panel() -> None:
             use_container_width=True,
         )
 
+    panel_block = report.get("tox21_panel")
+    if isinstance(panel_block, dict) and panel_block.get("assays"):
+        st.markdown("##### Every Tox21 assay, both splits")
+        st.caption(
+            "Twelve assays, each cross-validated under both schemes. The gap "
+            "between the two dots is that assay's leak: how much an analog-"
+            "series split would have flattered it."
+        )
+        pchart = panel_performance_chart(panel_block)
+        if pchart is not None:
+            st.altair_chart(pchart, use_container_width=True)
+        cov = panel_block.get("coverage") or {}
+        if cov:
+            st.caption(
+                f"Trained on {cov['n_labels']:,} real labels across "
+                f"{cov['n_molecules']:,} molecules "
+                f"({cov['label_density']:.0%} of the label matrix). The blanks are "
+                f"left blank: only {cov['molecules_with_full_panel']:,} molecules "
+                f"were run in all twelve assays, so filling them in or dropping "
+                f"them would both cost more than they buy."
+            )
+
     with st.expander("Raw metrics.json"):
         st.json(report)
+
+
+
+# --- Tox21 panel --------------------------------------------------------------
+def assay_profile_chart(row: dict) -> alt.LayerChart | None:
+    """One molecule's twelve assay probabilities, each against its own threshold.
+
+    Colour carries the receptor family, which is nominal -- two hues in fixed
+    order, never a ramp. The probability is already encoded by bar length, so a
+    second magnitude channel would be redundant. The tick is each assay's tuned
+    threshold: a bar reaching past its tick is what "flagged" means, shown
+    geometrically rather than asserted.
+    """
+    records = []
+    for assay, info in row["assays"].items():
+        if info["probability"] is None:
+            continue
+        records.append(
+            {
+                "assay": info["label"],
+                "code": assay,
+                "family": info["family"],
+                "probability": info["probability"],
+                "threshold": info["threshold"],
+                "flagged": "flagged" if info["flagged"] else "below threshold",
+                "description": info["description"],
+            }
+        )
+    if not records:
+        return None
+
+    df = pd.DataFrame(records)
+    # Group by family, then by probability inside each family: the families stay
+    # legible as blocks while the ordering within one still says something.
+    order = (
+        df.sort_values(["family", "probability"], ascending=[True, False])["assay"]
+        .tolist()
+    )
+
+    base = alt.Chart(df)
+    bars = base.mark_bar(height=16, cornerRadiusEnd=4).encode(
+        x=alt.X(
+            "probability:Q",
+            title="Predicted probability of activity",
+            scale=alt.Scale(domain=[0, 1]),
+            # Default tick density puts a gridline every 5%: 21 labels under a
+            # 12-bar chart, which reads as noise rather than as a scale.
+            axis=alt.Axis(format="%", tickCount=6, gridColor=GRID, domainColor=GRID, tickColor=GRID),
+        ),
+        y=alt.Y(
+            "assay:N",
+            title=None,
+            sort=order,
+            # Without an explicit labelLimit Vega clips names to "Androgen
+            # recept...", and at 26px a row it silently drops every other label.
+            axis=alt.Axis(domainColor=GRID, tickColor=GRID, labelLimit=220, labelFontSize=12),
+        ),
+        color=alt.Color(
+            "family:N",
+            title="Assay family",
+            scale=alt.Scale(
+                domain=["Nuclear receptor", "Stress response"],
+                range=[SERIES_1, SERIES_2],
+            ),
+            legend=alt.Legend(orient="top", direction="horizontal"),
+        ),
+        tooltip=[
+            alt.Tooltip("assay:N", title="Assay"),
+            alt.Tooltip("code:N", title="Tox21 code"),
+            alt.Tooltip("description:N", title="What it measures"),
+            alt.Tooltip("probability:Q", title="Probability", format=".1%"),
+            alt.Tooltip("threshold:Q", title="Flag threshold", format=".2f"),
+            alt.Tooltip("flagged:N", title="Verdict"),
+        ],
+    )
+    ticks = base.mark_tick(
+        color=TEXT_PRIMARY, thickness=2, size=24, opacity=0.8
+    ).encode(
+        x=alt.X("threshold:Q"),
+        y=alt.Y("assay:N", sort=order),
+        tooltip=[alt.Tooltip("threshold:Q", title="Flag threshold", format=".2f")],
+    )
+
+    return (bars + ticks).properties(height=36 * len(df))
+
+
+def correlation_heatmap(correlation: dict) -> alt.Chart | None:
+    """Which assays co-fire, measured only on molecules run in both.
+
+    The coefficients run from -0.02 to 0.57, so this is a sequential scale, not a
+    diverging one: nothing here meaningfully crosses zero, and a diverging ramp
+    would invent a polarity the data does not have.
+    """
+    assays = correlation.get("assays") or []
+    phi = correlation.get("phi") or []
+    counts = correlation.get("n_co_measured") or []
+    if not assays:
+        return None
+
+    records = []
+    for i, a in enumerate(assays):
+        for j, b in enumerate(assays):
+            value = phi[i][j]
+            if value is None or value != value:
+                value = None
+            records.append(
+                {
+                    "row": assay_label(a),
+                    "col": assay_label(b),
+                    "row_code": a,
+                    "col_code": b,
+                    "phi": value,
+                    "n": counts[i][j] if counts else None,
+                    "self": i == j,
+                }
+            )
+    df = pd.DataFrame(records)
+    labels = [assay_label(a) for a in assays]
+
+    # Rows carry the readable name; columns carry the Tox21 code. Angled full
+    # names overlap at twelve columns and Vega silently drops every other one,
+    # which leaves half the matrix unidentifiable. The codes all fit, and the
+    # table below maps them.
+    return (
+        alt.Chart(df[~df["self"]])
+        .mark_rect(stroke=SURFACE, strokeWidth=2)
+        .encode(
+            x=alt.X(
+                "col_code:N",
+                title=None,
+                sort=list(assays),
+                axis=alt.Axis(
+                    labelAngle=-45, labelLimit=200, domainColor=GRID, tickColor=GRID
+                ),
+            ),
+            y=alt.Y(
+                "row:N",
+                title=None,
+                sort=labels,
+                axis=alt.Axis(labelLimit=200, domainColor=GRID, tickColor=GRID),
+            ),
+            color=alt.Color(
+                "phi:Q",
+                title="Agreement (phi)",
+                scale=alt.Scale(range=SEQUENTIAL_CELLS, domain=[0, 0.6], clamp=True),
+                legend=alt.Legend(orient="right", gradientLength=160),
+            ),
+            tooltip=[
+                alt.Tooltip("row_code:N", title="Assay"),
+                alt.Tooltip("col_code:N", title="Compared with"),
+                alt.Tooltip("phi:Q", title="Phi", format=".3f"),
+                alt.Tooltip("n:Q", title="Molecules in both", format=","),
+            ],
+        )
+        .properties(height=440)
+    )
+
+
+def top_correlated_pairs(correlation: dict, top: int = 8) -> pd.DataFrame:
+    """The heatmap's table view -- identity is never left to colour alone."""
+    assays = correlation.get("assays") or []
+    phi = correlation.get("phi") or []
+    counts = correlation.get("n_co_measured") or []
+    rows = []
+    for i in range(len(assays)):
+        for j in range(i + 1, len(assays)):
+            value = phi[i][j]
+            if value is None or value != value:
+                continue
+            rows.append(
+                {
+                    "Assay": assay_label(assays[i]),
+                    "Co-fires with": assay_label(assays[j]),
+                    "Agreement (phi)": value,
+                    "Molecules in both": counts[i][j] if counts else None,
+                }
+            )
+    if not rows:
+        return pd.DataFrame()
+    return (
+        pd.DataFrame(rows)
+        .sort_values("Agreement (phi)", ascending=False)
+        .head(top)
+        .reset_index(drop=True)
+    )
+
+
+def panel_performance_chart(panel_block: dict) -> alt.LayerChart | None:
+    """Scaffold versus random ROC-AUC for each assay -- the leak, twelve times over.
+
+    Both dots are the same measure on the same scale, so they share one axis. The
+    axis starts at 0.5 because that is where a ROC-AUC stops meaning anything, and
+    the rule marks it rather than leaving a bare truncated axis.
+    """
+    assays = panel_block.get("assays") or {}
+    records = []
+    for assay, block in assays.items():
+        scaffold = block["scaffold_split"]["model"].get("roc_auc")
+        random = (block.get("random_split") or {}).get("model", {}).get("roc_auc")
+        if scaffold is None:
+            continue
+        label = block.get("label") or assay_label(assay)
+        records.append({"assay": label, "split": "Scaffold split", "auc": scaffold, "code": assay})
+        if random is not None:
+            records.append({"assay": label, "split": "Random split", "auc": random, "code": assay})
+    if not records:
+        return None
+
+    df = pd.DataFrame(records)
+    order = (
+        df[df["split"] == "Scaffold split"]
+        .sort_values("auc", ascending=False)["assay"]
+        .tolist()
+    )
+    lo = max(0.5, float(df["auc"].min()) - 0.03)
+    # Both layers must carry the same scale. Leaving it off the connector layer
+    # lets Vega's zero-baseline default win the shared resolve, which stretches
+    # the axis to 0-1 and squashes every pair of dots into the same pixel -- the
+    # gap this chart exists to show.
+    auc_scale = alt.Scale(domain=[lo, 1.0], zero=False, nice=False)
+    y_axis = alt.Axis(domainColor=GRID, tickColor=GRID, labelLimit=220, labelFontSize=12)
+
+    connectors = (
+        alt.Chart(df)
+        .mark_rule(color=GRID, strokeWidth=3)
+        .encode(
+            y=alt.Y("assay:N", sort=order, title=None, axis=y_axis),
+            x=alt.X("min(auc):Q", scale=auc_scale, title="ROC-AUC"),
+            x2=alt.X2("max(auc):Q"),
+        )
+    )
+    dots = (
+        alt.Chart(df)
+        .mark_circle(size=120, stroke=SURFACE, strokeWidth=2)
+        .encode(
+            y=alt.Y("assay:N", sort=order, title=None, axis=y_axis),
+            x=alt.X(
+                "auc:Q",
+                title="ROC-AUC",
+                scale=auc_scale,
+                axis=alt.Axis(
+                    tickCount=6, gridColor=GRID, domainColor=GRID, tickColor=GRID
+                ),
+            ),
+            color=alt.Color(
+                "split:N",
+                title="Split",
+                scale=alt.Scale(
+                    domain=["Scaffold split", "Random split"],
+                    range=[SERIES_1, SERIES_2],
+                ),
+                legend=alt.Legend(orient="top", direction="horizontal"),
+            ),
+            tooltip=[
+                alt.Tooltip("assay:N", title="Assay"),
+                alt.Tooltip("code:N", title="Tox21 code"),
+                alt.Tooltip("split:N", title="Split"),
+                alt.Tooltip("auc:Q", title="ROC-AUC", format=".3f"),
+            ],
+        )
+    )
+    # 28px a row drops every other label once the names are at full length.
+    return (connectors + dots).properties(height=38 * len(order))
+
+
+def toxicity_panel(panel: AssayPanel) -> None:
+    st.markdown("#### Twelve-assay toxicity profile")
+    st.caption(
+        "Tox21 measures twelve separate things, and a compound can be clean in "
+        "eleven of them. Each assay has its own model, trained only on the "
+        "molecules that assay actually measured, and its own flag threshold -- "
+        "the assays differ in hit rate by almost six-fold, so one shared cutoff "
+        "would be wrong nearly everywhere."
+    )
+
+    cols = st.columns([3, 2])
+    with cols[1]:
+        choice = st.selectbox("Or pick an example", ["--"] + list(EXAMPLES), key="panel_ex")
+    with cols[0]:
+        default = EXAMPLES.get(choice, "CC12CCC3C(CCC4=CC(=O)CCC34C)C1CCC2O")
+        smiles = st.text_input("SMILES", value=default, key=f"panel_smi_{choice}")
+
+    smiles = smiles.strip()
+    if not smiles:
+        return
+
+    svg = molecule_svg(smiles, width=380, height=260)
+    if svg is None:
+        st.error(f"RDKit could not parse `{smiles}`.")
+        return
+
+    row = panel.predict_panel([smiles])[0]
+
+    left, right = st.columns([3, 2])
+    with left:
+        svg_panel(svg, height=280)
+    with right:
+        n_flagged = row["n_flagged"]
+        n_scored = row["n_scored"]
+        tone = SERIES_2 if n_flagged else "#008a17"
+        st.markdown(
+            f"<div style='border:1px solid {GRID};border-radius:8px;padding:12px 14px'>"
+            f"<div style='color:{TEXT_SECONDARY};font-size:0.8rem'>Assays flagged</div>"
+            f"<div style='font-size:2rem;font-weight:650;color:{tone};line-height:1.1'>"
+            f"{n_flagged}<span style='font-size:1rem;color:{TEXT_SECONDARY};"
+            f"font-weight:400'> of {n_scored}</span></div>"
+            f"<div style='color:{TEXT_SECONDARY};font-size:0.78rem;margin-top:4px'>"
+            f"{row['nuclear_receptor_flags']} hormone-receptor · "
+            f"{row['stress_response_flags']} stress-response</div></div>",
+            unsafe_allow_html=True,
+        )
+        domains = {v.get("domain") for v in row["assays"].values()}
+        if "out_of_domain" in domains:
+            st.warning(
+                "This molecule is outside the Tox21 library's chemistry. The "
+                "profile below is extrapolation, not prediction."
+            )
+
+    chart = assay_profile_chart(row)
+    if chart is not None:
+        st.altair_chart(chart, use_container_width=True)
+        st.caption(
+            "The dark tick on each bar is that assay's flag threshold, tuned on "
+            "out-of-fold predictions. A bar reaching past its tick is what "
+            "\"flagged\" means."
+        )
+
+    st.markdown("##### Every assay, in full")
+    table = pd.DataFrame(
+        [
+            {
+                "Assay": info["label"],
+                "Code": assay,
+                "What it measures": info["description"],
+                "Probability": info["probability"],
+                "Threshold": info["threshold"],
+                "Flagged": "yes" if info["flagged"] else "no",
+            }
+            for assay, info in row["assays"].items()
+        ]
+    )
+    st.dataframe(
+        table.style.format(
+            {"Probability": "{:.1%}", "Threshold": "{:.2f}"}, na_rep="--"
+        ),
+        hide_index=True,
+        use_container_width=True,
+    )
+
+    if panel.correlation:
+        st.markdown("##### Which assays agree with each other")
+        st.caption(
+            "Measured on the molecules run in both assays of each pair, never on "
+            "the union -- scoring a pair over molecules one of them never tested "
+            "would mostly measure which assays happened to be run together."
+        )
+        hm = correlation_heatmap(panel.correlation)
+        if hm is not None:
+            st.altair_chart(hm, use_container_width=True)
+            st.caption(
+                "Rows are named in full, columns by their Tox21 code -- the codes "
+                "are in the table above. The diagonal is left blank: an assay's "
+                "agreement with itself is 1.0 by construction and tells you nothing."
+            )
+            pairs = top_correlated_pairs(panel.correlation)
+            if not pairs.empty:
+                cols2 = st.columns([1, 1])
+                with cols2[0]:
+                    st.dataframe(
+                        pairs.style.format(
+                            {"Agreement (phi)": "{:.3f}", "Molecules in both": "{:,.0f}"}
+                        ),
+                        hide_index=True,
+                        use_container_width=True,
+                    )
+                with cols2[1]:
+                    st.caption(
+                        "The two strongest pairs are the same receptor read two "
+                        "ways -- androgen and oestrogen each appear as a whole-"
+                        "receptor assay and a ligand-binding-domain assay. The "
+                        "panel agreeing with itself there is a sanity check. The "
+                        "stress-response assays cluster next, because general "
+                        "cytotoxicity trips several damage sensors at once."
+                    )
 
 
 def main() -> None:
@@ -535,12 +955,23 @@ def main() -> None:
         st.warning(f"Missing models: {', '.join(missing)}. Some panels are reduced.")
 
     spaces = load_spaces()
-    tab1, tab2, tab3 = st.tabs(["Single molecule", "Batch screening", "Model report"])
+    panel = load_panel()
+
+    names = ["Single molecule", "Toxicity panel", "Batch screening", "Model report"]
+    tab1, tab2, tab3, tab4 = st.tabs(names)
     with tab1:
         single_molecule_panel(models, spaces)
     with tab2:
-        batch_panel(models)
+        if panel is None:
+            st.info(
+                "No Tox21 panel in `artifacts/`. Run "
+                "`chemvista-train --panel-only` to train all twelve assays."
+            )
+        else:
+            toxicity_panel(panel)
     with tab3:
+        batch_panel(models)
+    with tab4:
         report_panel()
 
 

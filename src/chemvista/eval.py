@@ -21,9 +21,24 @@ from chemvista.splits import make_splitter, scaffold_stats, split_groups
 
 
 def _featurize_and_align(
-    smiles: list[str], y: np.ndarray, dtype, cache_dir
+    smiles: list[str], y: np.ndarray, dtype, cache_dir, precomputed=None
 ) -> tuple[np.ndarray, np.ndarray, list[str]]:
-    """Featurize, dropping unparseable molecules and aligning labels to survivors."""
+    """Featurize, dropping unparseable molecules and aligning labels to survivors.
+
+    `precomputed` is `(X, smiles_aligned)` from a library that was featurized once
+    and sliced per task -- the assay panel's twelve subsets all come out of one
+    7,831-molecule matrix rather than being featurized twelve times over. When it
+    is given, `smiles` and `y` are already aligned to X's rows and nothing is
+    dropped here.
+    """
+    if precomputed is not None:
+        X, smiles_aligned = precomputed
+        if X.shape[0] != len(smiles_aligned) or X.shape[0] != len(y):
+            raise ValueError(
+                "precomputed features must be row-aligned with smiles and y; got "
+                f"X={X.shape[0]}, smiles={len(smiles_aligned)}, y={len(y)}"
+            )
+        return X, np.asarray(y, dtype=dtype), list(smiles_aligned)
     X, valid = featurize_cached(smiles, cache_dir=cache_dir)
     y_aligned = np.asarray([y[i] for i in valid], dtype=dtype)
     smiles_aligned = [smiles[i] for i in valid]
@@ -38,9 +53,10 @@ def cv_regression(
     random_state: int = 42,
     split: str = "scaffold",
     cache_dir=None,
+    precomputed=None,
 ) -> dict[str, Any]:
     X, y_aligned, smiles_aligned = _featurize_and_align(
-        smiles, y, np.float64, cache_dir
+        smiles, y, np.float64, cache_dir, precomputed
     )
     groups = split_groups(split, smiles_aligned)
     splitter = make_splitter(split, n_splits=cv, stratified=False, random_state=random_state)
@@ -71,8 +87,11 @@ def cv_classification(
     split: str = "scaffold",
     baseline_mode: str = "prevalence",
     cache_dir=None,
+    precomputed=None,
 ) -> dict[str, Any]:
-    X, y_aligned, smiles_aligned = _featurize_and_align(smiles, y, np.int64, cache_dir)
+    X, y_aligned, smiles_aligned = _featurize_and_align(
+        smiles, y, np.int64, cache_dir, precomputed
+    )
 
     min_class = min(Counter(y_aligned.tolist()).values())
     n_splits = min(cv, min_class)
@@ -124,6 +143,7 @@ def evaluate_both_splits(
     random_state: int = 42,
     baseline_mode: str = "prevalence",
     cache_dir=None,
+    precomputed=None,
 ) -> dict[str, Any]:
     """Run the same model under both split schemes and report the gap.
 
@@ -143,6 +163,7 @@ def evaluate_both_splits(
             random_state=random_state,
             split=split,
             cache_dir=cache_dir,
+            precomputed=precomputed,
             **kwargs,
         )
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from chemvista.metrics import (
     best_f1_threshold,
@@ -124,3 +125,48 @@ def test_empty_input_does_not_crash():
     empty = np.array([], dtype=float)
     assert regression_metrics(empty, empty)["n"] == 0
     assert classification_metrics(empty, empty)["n"] == 0
+
+
+# --- Enrichment is not comparable across prevalences --------------------------
+def test_enrichment_ceiling_is_one_over_prevalence_when_hits_are_plentiful():
+    from chemvista.metrics import enrichment_ceiling
+
+    # 10% active, top 1% = 10 molecules, 100 hits available to fill them.
+    assert enrichment_ceiling(1000, 100, 0.01) == pytest.approx(10.0)
+
+
+def test_enrichment_ceiling_is_capped_by_the_number_of_hits_that_exist():
+    from chemvista.metrics import enrichment_ceiling
+
+    # Only 5 hits exist but the top 1% holds 10 slots, so 1/prevalence (200x) is
+    # unreachable: 5 hits in 10 slots against a 0.5% base rate is 100x.
+    assert enrichment_ceiling(1000, 5, 0.01) == pytest.approx(100.0)
+
+
+def test_enrichment_ceiling_is_undefined_without_any_hits():
+    from chemvista.metrics import enrichment_ceiling
+
+    assert np.isnan(enrichment_ceiling(1000, 0, 0.01))
+
+
+def test_a_perfect_ranking_reaches_exactly_the_ceiling():
+    """The ceiling is only meaningful if it is actually attainable."""
+    from chemvista.metrics import enrichment_ceiling, enrichment_factor
+
+    rng = np.random.default_rng(3)
+    y = np.zeros(1000, dtype=int)
+    y[rng.choice(1000, 120, replace=False)] = 1
+    perfect = y.astype(float)  # hits ranked strictly above misses
+
+    observed = enrichment_factor(y, perfect, fraction=0.01)
+    ceiling = enrichment_ceiling(1000, int(y.sum()), 0.01)
+    assert observed == pytest.approx(ceiling)
+
+
+def test_a_rare_endpoint_permits_far_more_enrichment_than_a_common_one():
+    """The whole reason the panel reports a share rather than the raw factor."""
+    from chemvista.metrics import enrichment_ceiling
+
+    rare = enrichment_ceiling(6443, 186, 0.01)  # NR-PPAR-gamma, 2.9% active
+    common = enrichment_ceiling(5825, 942, 0.01)  # SR-ARE, 16.2% active
+    assert rare > 5 * common

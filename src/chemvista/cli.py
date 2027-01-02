@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from chemvista.cache import DEFAULT_CACHE_DIR
+from chemvista.data_io import TOX21_ASSAYS
 from chemvista.predict import ChemVistaPredictor
 from chemvista.train import train_all
 
@@ -39,6 +40,23 @@ def train_main() -> None:
         action="store_true",
         help="Skip the random-split comparison run (roughly halves runtime).",
     )
+    p.add_argument(
+        "--panel",
+        action="store_true",
+        help="Also train all 12 Tox21 assays as a panel (adds ~25 min).",
+    )
+    p.add_argument(
+        "--panel-only",
+        action="store_true",
+        help="Train only the Tox21 panel, merging into the metrics already on disk.",
+    )
+    p.add_argument(
+        "--panel-assays",
+        nargs="+",
+        default=None,
+        metavar="ASSAY",
+        help="Restrict the panel to these assays (default: all 12).",
+    )
     args = p.parse_args()
     report = train_all(
         data_dir=args.data_dir,
@@ -49,6 +67,9 @@ def train_main() -> None:
         hiv_max_rows=args.hiv_max_rows,
         cache_dir=None if args.no_cache else DEFAULT_CACHE_DIR,
         compare_splits=not args.scaffold_only,
+        panel=args.panel or args.panel_only,
+        panel_only=args.panel_only,
+        panel_assays=tuple(args.panel_assays) if args.panel_assays else TOX21_ASSAYS,
     )
     print(json.dumps(report, indent=2))
 

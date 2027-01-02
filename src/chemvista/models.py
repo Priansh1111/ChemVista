@@ -24,6 +24,10 @@ class PropertyModel:
     feature_config: dict = field(default_factory=dict)
     applicability_domain: ApplicabilityDomain | None = None
     training_size: int | None = None
+    # For classifiers: the threshold that maximised F1 on out-of-fold predictions
+    # during cross-validation. Kept with the model because 0.5 is the wrong cut
+    # for a rare-event classifier and the right one differs per endpoint.
+    decision_threshold: float | None = None
 
     def predict(self, smiles_list: list[str]) -> np.ndarray:
         """Raw predictions, NaN for molecules RDKit cannot parse."""
@@ -62,6 +66,7 @@ class PropertyModel:
                 "feature_config": self.feature_config,
                 "applicability_domain": self.applicability_domain,
                 "training_size": self.training_size,
+                "decision_threshold": self.decision_threshold,
             },
             path,
         )
@@ -76,6 +81,7 @@ class PropertyModel:
             feature_config=d.get("feature_config", {}),
             applicability_domain=d.get("applicability_domain"),
             training_size=d.get("training_size"),
+            decision_threshold=d.get("decision_threshold"),
         )
 
 
