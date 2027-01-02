@@ -84,10 +84,20 @@ EXAMPLES = {
     "A peptide (out of domain)": "NC(CCCNC(N)=N)C(=O)NC(CC(N)=O)C(=O)NC(CCC(O)=O)C(=O)O",
 }
 
+# Status colours, one rule for all three states: white text on a dark step of
+# that state's own hue. The bright steps cannot carry white text at this size --
+# amber #f2a600 measures 2.05:1 and red #ec4647 3.79:1 against the 4.5:1 a
+# 0.75rem label needs, and green #008a17 only scraped past at 4.52:1. Darkening
+# the fill fixes all three at once (6.72, 6.92, 6.45:1) without splitting them
+# into separate treatments, keeps each state on its own hue, and keeps the badge
+# filled -- the panel status pill beside it is outlined, so the two stay
+# distinguishable by shape rather than by borrowing each other's colours. The
+# green and amber steps are the same ones STATUS_STYLE uses as ink, so no new
+# colour enters the palette.
 DOMAIN_STYLE = {
-    "in_domain": ("In domain", "#008a17"),
-    "borderline": ("Borderline", "#f2a600"),
-    "out_of_domain": ("Out of domain", "#ec4647"),
+    "in_domain": ("In domain", "#0a6b14"),
+    "borderline": ("Borderline", "#7a5200"),
+    "out_of_domain": ("Out of domain", "#b3282a"),
 }
 
 
@@ -151,9 +161,15 @@ def domain_badge(verdict: str | None) -> str:
 # Each status is a border hue, a light tint to sit on, and an ink dark enough to
 # read on that tint. The hue alone as text would fail contrast on white -- amber
 # at #f2a600 lands near 2:1, well under the 4.5:1 a small label needs.
+# The border is held to 3:1 as well, the floor for non-text parts: it is the only
+# thing that makes this pill read as outlined rather than filled, which is how it
+# stays distinct from the domain badge beside it, so it is carrying meaning rather
+# than decorating. Bright amber #f2a600 was 2.05:1 on the surface -- the same
+# failure as the text, one step up the component. Measured on white: 4.52:1 good,
+# 4.10:1 warning; on their own tints, 3.74:1 for the warning border.
 STATUS_STYLE = {
     "good": ("#008a17", "#e8f5ea", "#0a6b14"),
-    "warning": ("#f2a600", "#fdf4dd", "#7a5200"),
+    "warning": ("#a87300", "#fdf4dd", "#7a5200"),
 }
 
 
