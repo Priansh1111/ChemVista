@@ -262,8 +262,12 @@ no way to show.
 
 Four panels:
 
-**Single molecule.** The structure drawn, the three predictions as stat tiles, and
-each one's applicability-domain verdict. Below that, **which fragments drove the
+**Single molecule.** The structure drawn, three stat tiles, and each one's
+applicability-domain verdict. The middle tile is the whole Tox21 panel —
+"5 of 12 flagged, highest: Androgen receptor (LBD) 99%" — rather than the single
+`NR-AR` probability that used to sit there. `NR-AR` is the second-weakest of the
+twelve assays, so as a headline it was the least representative number on the
+page. Below that, **which fragments drove the
 prediction** — atoms shaded red where they raise it and blue where they lower it,
 scored by switching off each atom's fingerprint bits and re-predicting. On aspirin
 under the solubility model, the aromatic carbons come out blue and the carboxyl

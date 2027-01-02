@@ -144,6 +144,91 @@ def domain_badge(verdict: str | None) -> str:
     )
 
 
+
+# --- Panel summary tile -------------------------------------------------------
+# Status colours, reserved for state and always shipped with their own label --
+# never as colour alone, and never reused as a series hue.
+# Each status is a border hue, a light tint to sit on, and an ink dark enough to
+# read on that tint. The hue alone as text would fail contrast on white -- amber
+# at #f2a600 lands near 2:1, well under the 4.5:1 a small label needs.
+STATUS_STYLE = {
+    "good": ("#008a17", "#e8f5ea", "#0a6b14"),
+    "warning": ("#f2a600", "#fdf4dd", "#7a5200"),
+}
+
+
+def panel_status_pill(n_flagged: int, n_scored: int) -> str:
+    """Outlined, where the domain badge is filled.
+
+    The two sit side by side and mean different things -- this one is the panel's
+    verdict, the other is whether the verdict can be trusted at all. As two
+    identical green pills they read as one statement, so they are given different
+    shapes rather than different colours, which the status palette reserves.
+    """
+    if n_scored == 0:
+        return ""
+    if n_flagged == 0:
+        text, key = f"Clean across all {n_scored}", "good"
+    else:
+        text, key = f"{n_flagged} flagged", "warning"
+    border, tint, ink = STATUS_STYLE[key]
+    return (
+        f'<span style="border:1.5px solid {border};background:{tint};color:{ink};'
+        f'padding:1px 8px;border-radius:10px;font-size:0.75rem;'
+        f'font-weight:600">{text}</span>'
+    )
+
+
+def panel_summary_tile(row: dict) -> str:
+    """The twelve-assay verdict as one stat tile.
+
+    The count sits in the text ink rather than in a colour that tracks its value;
+    the state is carried by the pill beside it, which says in words what it means.
+    """
+    n_flagged, n_scored = row["n_flagged"], row["n_scored"]
+    scored = [
+        (v["probability"], v["label"])
+        for v in row["assays"].values()
+        if v["probability"] is not None
+    ]
+    if n_scored == 0:
+        body = (
+            f"<div style='font-size:1.7rem;font-weight:650;color:{TEXT_PRIMARY};"
+            f"line-height:1.2'>--</div>"
+        )
+        detail = "RDKit could not score this molecule."
+    else:
+        top_value, top_label = max(scored)
+        body = (
+            f"<div style='font-size:1.7rem;font-weight:650;color:{TEXT_PRIMARY};"
+            f"line-height:1.2'>{n_flagged}"
+            f"<span style='font-size:0.8rem;font-weight:400;color:{TEXT_SECONDARY}'>"
+            f" of {n_scored} flagged</span></div>"
+        )
+        detail = f"Highest: {top_label} {top_value:.0%}"
+        if n_flagged:
+            # A family split of "0 and 0" is noise; it only says something once
+            # there is something to split.
+            detail += (
+                f" · {row['nuclear_receptor_flags']} hormone-receptor, "
+                f"{row['stress_response_flags']} stress-response"
+            )
+
+    verdict = next(
+        (v.get("domain") for v in row["assays"].values() if v.get("domain")), None
+    )
+    return (
+        f"<div style='border:1px solid {GRID};border-radius:8px;"
+        f"padding:10px 14px;margin-bottom:8px'>"
+        f"<div style='color:{TEXT_SECONDARY};font-size:0.8rem'>"
+        f"Tox21 panel (12 assays)</div>"
+        f"{body}"
+        f"<div style='color:{TEXT_SECONDARY};font-size:0.75rem;margin:4px 0 6px'>"
+        f"{detail}</div>"
+        f"{panel_status_pill(n_flagged, n_scored)} {domain_badge(verdict)}</div>"
+    )
+
+
 # --- Chemical space map -------------------------------------------------------
 def space_chart(
     space: ChemicalSpace,
@@ -261,7 +346,7 @@ def space_chart(
 
 
 # --- Panels -------------------------------------------------------------------
-def single_molecule_panel(models, spaces) -> None:
+def single_molecule_panel(models, spaces, panel=None) -> None:
     st.markdown("#### Enter a molecule")
     cols = st.columns([3, 2])
     with cols[1]:
@@ -293,7 +378,17 @@ def single_molecule_panel(models, spaces) -> None:
 
     with right:
         st.markdown("##### Predictions")
+        panel_row = panel.predict_panel([smiles])[0] if panel is not None else None
+
         for name, meta in ENDPOINTS.items():
+            # The single NR-AR tile used to sit here as one of three equals. It is
+            # the second-weakest of the twelve assays (0.762 against a panel mean
+            # of 0.819), so as a headline it was the least representative number
+            # on the page. The panel answers the same question better.
+            if name == "toxicity" and panel_row is not None:
+                st.markdown(panel_summary_tile(panel_row), unsafe_allow_html=True)
+                continue
+
             model = models.get(name)
             if model is None:
                 continue
@@ -846,20 +941,11 @@ def toxicity_panel(panel: AssayPanel) -> None:
     with left:
         svg_panel(svg, height=280)
     with right:
-        n_flagged = row["n_flagged"]
-        n_scored = row["n_scored"]
-        tone = SERIES_2 if n_flagged else "#008a17"
-        st.markdown(
-            f"<div style='border:1px solid {GRID};border-radius:8px;padding:12px 14px'>"
-            f"<div style='color:{TEXT_SECONDARY};font-size:0.8rem'>Assays flagged</div>"
-            f"<div style='font-size:2rem;font-weight:650;color:{tone};line-height:1.1'>"
-            f"{n_flagged}<span style='font-size:1rem;color:{TEXT_SECONDARY};"
-            f"font-weight:400'> of {n_scored}</span></div>"
-            f"<div style='color:{TEXT_SECONDARY};font-size:0.78rem;margin-top:4px'>"
-            f"{row['nuclear_receptor_flags']} hormone-receptor · "
-            f"{row['stress_response_flags']} stress-response</div></div>",
-            unsafe_allow_html=True,
-        )
+        # The same tile as the Single molecule tab, so the two tabs cannot drift
+        # apart on what "flagged" looks like. The earlier version here coloured
+        # the count itself by its value, which is a job for the labelled status
+        # pill, not for the number's ink.
+        st.markdown(panel_summary_tile(row), unsafe_allow_html=True)
         domains = {v.get("domain") for v in row["assays"].values()}
         if "out_of_domain" in domains:
             st.warning(
@@ -960,7 +1046,7 @@ def main() -> None:
     names = ["Single molecule", "Toxicity panel", "Batch screening", "Model report"]
     tab1, tab2, tab3, tab4 = st.tabs(names)
     with tab1:
-        single_molecule_panel(models, spaces)
+        single_molecule_panel(models, spaces, panel)
     with tab2:
         if panel is None:
             st.info(
